@@ -44,19 +44,53 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const CAT = { devis: "Demande de devis", rendez_vous: "Rendez-vous", reclamation: "Réclamation", facture_paiement: "Facture ou paiement", information: "Question", autre: "Autre" };
 let etat = { entreprise: null, info: "" };
+const CANAL = { mail: "Mail", whatsapp: "WhatsApp", appli: "Appli" };
 
 function quand(d) { const t = new Date(d); return t.toLocaleDateString("fr-FR", { day: "numeric", month: "short" }) + " à " + t.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }); }
 
 async function connexion() {
   $("haut").innerHTML = "";
-  $("app").innerHTML = `<h1>Connexion</h1><p class="note">Entrez votre adresse mail : vous recevez un lien pour vous connecter, sans mot de passe.</p>
-    <div id="retour"></div><input id="mail" type="email" autocomplete="email" placeholder="vous@entreprise.fr"><button class="valider" id="envoyer" style="width:100%">Recevoir mon lien</button>`;
-  $("envoyer").onclick = async () => {
-    const email = $("mail").value.trim(); if (!email) return;
-    $("envoyer").disabled = true;
+  $("app").innerHTML = `<h1>Connexion</h1>
+    <div id="retour"></div>
+    <input id="mail" type="email" autocomplete="username" placeholder="vous@entreprise.fr">
+    <input id="mdp" type="password" autocomplete="current-password" placeholder="Mot de passe">
+    <button class="valider" id="entrer" style="width:100%">Se connecter</button>
+    <p class="note" style="margin-top:18px">Première connexion ou mot de passe oublié ? <a href="#" id="lien">Recevoir un lien de connexion par mail</a>, puis choisissez votre mot de passe une fois connecté.</p>`;
+  const retour = (ok, t) => $("retour").innerHTML = `<div class="msg ${ok ? "ok" : "ko"}">${t}</div>`;
+  $("entrer").onclick = async () => {
+    const email = $("mail").value.trim(), password = $("mdp").value;
+    if (!email || !password) return retour(false, "Renseignez votre adresse mail et votre mot de passe.");
+    $("entrer").disabled = true;
+    const { error } = await sb.auth.signInWithPassword({ email, password });
+    $("entrer").disabled = false;
+    if (error) retour(false, "Adresse mail ou mot de passe incorrect.");
+  };
+  $("mdp").onkeydown = (e) => { if (e.key === "Enter") $("entrer").click(); };
+  $("lien").onclick = async (ev) => {
+    ev.preventDefault();
+    const email = $("mail").value.trim(); if (!email) return retour(false, "Renseignez d'abord votre adresse mail.");
     const { error } = await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.href.split("#")[0], shouldCreateUser: false } });
-    $("retour").innerHTML = error ? `<div class="msg ko">Ce compte n'existe pas ou le lien n'a pas pu partir. Réessayez plus tard.</div>` : `<div class="msg ok">Lien envoyé. Ouvrez votre boîte mail.</div>`;
-    $("envoyer").disabled = false;
+    retour(!error, error ? "Ce compte n'existe pas ou le lien n'a pas pu partir. Réessayez plus tard." : "Lien envoyé. Regardez aussi dans les indésirables (expéditeur : Supabase Auth).");
+  };
+}
+
+function motDePasse() {
+  $("app").innerHTML = `<h1>Mon mot de passe</h1><div id="retour"></div>
+    <p class="note">12 caractères minimum. Vous pourrez ensuite vous connecter avec votre adresse mail et ce mot de passe.</p>
+    <input id="mdp1" type="password" autocomplete="new-password" placeholder="Nouveau mot de passe">
+    <input id="mdp2" type="password" autocomplete="new-password" placeholder="Retapez-le">
+    <div class="actions"><button class="valider" id="enreg">Enregistrer</button><button class="refuser" id="retourListe">Retour</button></div>`;
+  $("retourListe").onclick = ecran;
+  $("enreg").onclick = async () => {
+    const a = $("mdp1").value, b = $("mdp2").value;
+    const ko = (t) => $("retour").innerHTML = `<div class="msg ko">${t}</div>`;
+    if (a.length < 12) return ko("12 caractères minimum.");
+    if (a !== b) return ko("Les deux saisies sont différentes.");
+    $("enreg").disabled = true;
+    const { error } = await sb.auth.updateUser({ password: a });
+    if (error) { $("enreg").disabled = false; return ko("Impossible d'enregistrer : " + esc(error.message)); }
+    etat.info = `<div class="msg ok">Mot de passe enregistré.</div>`;
+    ecran();
   };
 }
 
@@ -65,8 +99,9 @@ async function jauge(e) {
   const recu = (data || []).filter((m) => m.type === "credit").reduce((a, m) => a + m.credits, 0);
   const { data: s } = await sb.from("jauge_solde").select("solde").eq("entreprise_id", e).maybeSingle();
   const solde = s?.solde ?? 0, pct = recu ? Math.max(0, Math.round((solde / recu) * 100)) : 0;
-  $("haut").innerHTML = `<div class="jauge">Jauge <b>${pct} %</b><div class="bar"><span style="width:${pct}%"></span></div><button class="lien" id="sortir">Se déconnecter</button></div>`;
+  $("haut").innerHTML = `<div class="jauge">Jauge <b>${pct} %</b><div class="bar"><span style="width:${pct}%"></span></div><button class="lien" id="mdpLien">Mot de passe</button> · <button class="lien" id="sortir">Se déconnecter</button></div>`;
   $("sortir").onclick = async () => { await sb.auth.signOut(); connexion(); };
+  $("mdpLien").onclick = motDePasse;
 }
 
 async function ecran() {
@@ -75,7 +110,7 @@ async function ecran() {
   etat.entreprise = ents[0];
   await jauge(etat.entreprise.id);
   const { data: br } = await sb.from("brouillons")
-    .select("id,version,contenu,agent_code,cree_le,messages(expediteur,contenu,categorie,recu_le)")
+    .select("id,version,contenu,agent_code,cree_le,messages(expediteur,contenu,categorie,recu_le,canal)")
     .eq("entreprise_id", etat.entreprise.id).eq("statut", "en_attente").order("cree_le");
   const liste = br || [];
   let h = `<h1>${esc(etat.entreprise.nom)} · à valider</h1>${etat.info}`;
@@ -85,10 +120,10 @@ async function ecran() {
     const m = b.messages || {};
     h += `<div class="card" data-id="${b.id}">
       <div class="who">${esc(m.expediteur)}</div><div class="when">Reçu le ${quand(m.recu_le)}</div>
-      <span class="tag">${esc(CAT[m.categorie] || "Message")}</span><span class="tag">${esc(b.agent_code)}</span>
+      <span class="tag">${esc(CANAL[m.canal] || "")}</span><span class="tag">${esc(CAT[m.categorie] || "Message")}</span><span class="tag">${esc(b.agent_code)}</span>
       <div class="recu">${esc(m.contenu)}</div>
       <div class="lbl">Réponse préparée par Yek</div><div class="brouillon">${esc(b.contenu)}</div>
-      <p class="note">Rien n'est envoyé : à cette étape, Yek prépare seulement.</p>
+      <p class="note">Rien ne part sans votre validation : si vous validez, Yek envoie exactement ce texte, sur le même canal.</p>
       <div class="actions"><button class="valider" data-ok="1" data-v="${b.version}">Valider</button><button class="refuser" data-ok="0" data-v="${b.version}">Refuser</button></div>
     </div>`;
   }
@@ -104,7 +139,7 @@ async function decider(bt) {
   const { error } = await sb.rpc("decider_brouillon", { b: card.dataset.id, version_vue: Number(bt.dataset.v), accepte });
   etat.info = error
     ? `<div class="msg ko">${/changé/.test(error.message) ? "Ce brouillon a changé entre-temps : relisez-le." : "Action impossible : " + esc(error.message)}</div>`
-    : `<div class="msg ok">${accepte ? "Validé. Il sera envoyé quand les connexions seront branchées." : "Refusé. Rien ne sera envoyé."}</div>`;
+    : `<div class="msg ok">${accepte ? "Validé. La réponse part dans les 5 minutes." : "Refusé. Rien ne sera envoyé."}</div>`;
   ecran();
 }
 
