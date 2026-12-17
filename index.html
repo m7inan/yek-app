@@ -30,10 +30,24 @@ button:disabled{opacity:.4}
 input{width:100%;height:50px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:0 14px;font:inherit;margin:8px 0 12px}
 .msg{padding:10px 12px;border-radius:12px;margin-bottom:12px;font-size:15px}.msg.ok{background:#E7F4EC;color:var(--ok)}.msg.ko{background:#FBEAE3;color:var(--ko)}
 .lien{background:none;border:0;color:#fff;font:14px system-ui;min-height:0;padding:0;text-decoration:underline}
+nav{display:flex;gap:6px;max-width:640px;margin:0 auto;padding:10px 16px 0;flex-wrap:wrap}
+nav button{min-height:40px;padding:8px 14px;font-size:14px;background:var(--card);color:var(--ink);border:1px solid var(--line)}
+nav button.actif{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.pilote{background:#FFF1EA;color:#B23A0C;border-radius:12px;padding:10px 12px;font-size:14px;margin-bottom:12px}
+@media (prefers-color-scheme:dark){.pilote{background:#2A1C15;color:#FFB08A}}
+label{display:block;font-size:14px;font-weight:600;margin-top:6px}
+textarea{width:100%;min-height:90px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:10px 14px;font:inherit;margin:8px 0 12px}
+select{width:100%;height:50px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:0 12px;font:inherit;margin:8px 0 12px}
+.ligne{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line);font-size:15px}
+.ligne:last-child{border-bottom:0}
+.petit{min-height:36px;padding:6px 12px;font-size:14px}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+.case{display:flex;gap:8px;align-items:center;font-weight:400;margin:6px 0 12px}.case input{width:auto;height:auto;margin:0}
 </style>
 </head>
 <body>
 <header><div class="logo">yek<i></i></div><div id="haut"></div></header>
+<nav id="menu"></nav>
 <main id="app"><p class="note">Chargement…</p></main>
 <script src="config.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
@@ -43,20 +57,33 @@ const sb = supabase.createClient(C.supabaseUrl, C.supabaseKey);
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const CAT = { devis: "Demande de devis", rendez_vous: "Rendez-vous", reclamation: "Réclamation", facture_paiement: "Facture ou paiement", information: "Question", autre: "Autre" };
-let etat = { entreprise: null, info: "" };
 const CANAL = { mail: "Mail", whatsapp: "WhatsApp", appli: "Appli" };
+// Serveurs des messageries courantes (IMAP 993 et SMTP 465, chiffrés)
+const SERVEURS = {
+  ovh: ["OVHcloud (MX Plan, la plus courante)", "ssl0.ovh.net", "ssl0.ovh.net"],
+  gmail: ["Gmail / Google Workspace", "imap.gmail.com", "smtp.gmail.com"],
+  orange: ["Orange", "imap.orange.fr", "smtp.orange.fr"],
+  sfr: ["SFR", "imap.sfr.fr", "smtp.sfr.fr"],
+  free: ["Free", "imap.free.fr", "smtp.free.fr"],
+  ionos: ["IONOS (1&1)", "imap.ionos.fr", "smtp.ionos.fr"],
+  autre: ["Autre (je connais mes serveurs)", "", ""],
+};
+let etat = { entreprises: [], entreprise: null, admin: false, info: "", vue: "valider" };
 
 function quand(d) { const t = new Date(d); return t.toLocaleDateString("fr-FR", { day: "numeric", month: "short" }) + " à " + t.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }); }
+const jour = (d) => new Date(d + "T12:00:00").toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" });
+const msg = (ok, t) => `<div class="msg ${ok ? "ok" : "ko"}">${t}</div>`;
+const lienConnexion = (email) => sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.origin + location.pathname, shouldCreateUser: true } });
 
 async function connexion() {
-  $("haut").innerHTML = "";
+  $("haut").innerHTML = ""; $("menu").innerHTML = "";
   $("app").innerHTML = `<h1>Connexion</h1>
     <div id="retour"></div>
     <input id="mail" type="email" autocomplete="username" placeholder="vous@entreprise.fr">
     <input id="mdp" type="password" autocomplete="current-password" placeholder="Mot de passe">
     <button class="valider" id="entrer" style="width:100%">Se connecter</button>
-    <p class="note" style="margin-top:18px">Première connexion ou mot de passe oublié ? <a href="#" id="lien">Recevoir un lien de connexion par mail</a>, puis choisissez votre mot de passe une fois connecté.</p>`;
-  const retour = (ok, t) => $("retour").innerHTML = `<div class="msg ${ok ? "ok" : "ko"}">${t}</div>`;
+    <p class="note" style="margin-top:18px">Première connexion, invitation reçue ou mot de passe oublié ? <a href="#" id="lien">Recevoir un lien de connexion par mail</a>, puis choisissez votre mot de passe une fois connecté.</p>`;
+  const retour = (ok, t) => $("retour").innerHTML = msg(ok, t);
   $("entrer").onclick = async () => {
     const email = $("mail").value.trim(), password = $("mdp").value;
     if (!email || !password) return retour(false, "Renseignez votre adresse mail et votre mot de passe.");
@@ -69,28 +96,29 @@ async function connexion() {
   $("lien").onclick = async (ev) => {
     ev.preventDefault();
     const email = $("mail").value.trim(); if (!email) return retour(false, "Renseignez d'abord votre adresse mail.");
-    const { error } = await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.href.split("#")[0], shouldCreateUser: false } });
-    retour(!error, error ? "Ce compte n'existe pas ou le lien n'a pas pu partir. Réessayez plus tard." : "Lien envoyé. Regardez aussi dans les indésirables (expéditeur : Supabase Auth).");
+    const { error } = await lienConnexion(email);
+    retour(!error, error ? "Le lien n'a pas pu partir. Réessayez dans quelques minutes." : "Lien envoyé. Regardez aussi dans les indésirables.");
   };
 }
 
 function motDePasse() {
+  menu();
   $("app").innerHTML = `<h1>Mon mot de passe</h1><div id="retour"></div>
     <p class="note">12 caractères minimum. Vous pourrez ensuite vous connecter avec votre adresse mail et ce mot de passe.</p>
     <input id="mdp1" type="password" autocomplete="new-password" placeholder="Nouveau mot de passe">
     <input id="mdp2" type="password" autocomplete="new-password" placeholder="Retapez-le">
     <div class="actions"><button class="valider" id="enreg">Enregistrer</button><button class="refuser" id="retourListe">Retour</button></div>`;
-  $("retourListe").onclick = ecran;
+  $("retourListe").onclick = () => aller("valider");
   $("enreg").onclick = async () => {
     const a = $("mdp1").value, b = $("mdp2").value;
-    const ko = (t) => $("retour").innerHTML = `<div class="msg ko">${t}</div>`;
+    const ko = (t) => $("retour").innerHTML = msg(false, t);
     if (a.length < 12) return ko("12 caractères minimum.");
     if (a !== b) return ko("Les deux saisies sont différentes.");
     $("enreg").disabled = true;
     const { error } = await sb.auth.updateUser({ password: a });
     if (error) { $("enreg").disabled = false; return ko("Impossible d'enregistrer : " + esc(error.message)); }
-    etat.info = `<div class="msg ok">Mot de passe enregistré.</div>`;
-    ecran();
+    etat.info = msg(true, "Mot de passe enregistré.");
+    aller("valider");
   };
 }
 
@@ -104,16 +132,47 @@ async function jauge(e) {
   $("mdpLien").onclick = motDePasse;
 }
 
-async function ecran() {
-  const { data: ents, error } = await sb.from("entreprises").select("id,nom").limit(1);
-  if (error || !ents?.length) { $("app").innerHTML = `<div class="vide">Aucune entreprise liée à ce compte.</div>`; return; }
-  etat.entreprise = ents[0];
+function menu() {
+  const onglets = [["valider", "À valider"], ["entreprise", "Mon entreprise"]];
+  if (etat.admin) onglets.push(["installation", "Installation (équipe Yek)"]);
+  let h = onglets.map(([k, t]) => `<button class="${etat.vue === k ? "actif" : ""}" data-vue="${k}">${t}</button>`).join("");
+  if (etat.entreprises.length > 1) h += `<select id="choixEnt" style="height:40px;margin:0;flex:1;min-width:160px">${etat.entreprises.map((x) => `<option value="${x.id}" ${x.id === etat.entreprise?.id ? "selected" : ""}>${esc(x.nom)}</option>`).join("")}</select>`;
+  $("menu").innerHTML = h;
+  $("menu").querySelectorAll("button").forEach((b) => b.onclick = () => aller(b.dataset.vue));
+  if ($("choixEnt")) $("choixEnt").onchange = (ev) => { etat.entreprise = etat.entreprises.find((x) => x.id === ev.target.value); aller(etat.vue); };
+}
+
+function bandeauPilote() {
+  const f = etat.entreprise?.pilote_jusqu_au;
+  return f ? `<div class="pilote">Pilote gratuit jusqu'au <b>${jour(f)}</b>. Ensuite, vous choisirez librement de continuer (formule payante) ou d'arrêter : rien ne passe en payant sans votre accord.</div>` : "";
+}
+
+async function demarrer() {
+  await sb.rpc("accepter_invitations"); // rejoint les entreprises où l'on a été invité
+  const { data: adm } = await sb.rpc("suis_admin"); etat.admin = adm === true;
+  const { data: ents } = await sb.from("entreprises").select("id,nom,pilote_jusqu_au,metier").order("nom");
+  etat.entreprises = ents || [];
+  if (!etat.entreprise || !etat.entreprises.some((x) => x.id === etat.entreprise.id)) etat.entreprise = etat.entreprises[0] || null;
+  aller(etat.entreprise ? "valider" : (etat.admin ? "installation" : "valider"));
+}
+
+async function aller(vue) {
+  etat.vue = vue; menu();
+  if (vue === "installation" && etat.admin) return installation();
+  if (!etat.entreprise) { $("haut").innerHTML = `<button class="lien" id="sortir">Se déconnecter</button>`; $("sortir").onclick = async () => { await sb.auth.signOut(); connexion(); };
+    $("app").innerHTML = `<div class="vide">Aucune entreprise liée à ce compte pour l'instant.<br>Si l'équipe Yek vous a invité, vérifiez que vous utilisez l'adresse mail de l'invitation.</div>`; return; }
   await jauge(etat.entreprise.id);
+  if (vue === "entreprise") return monEntreprise();
+  return aValider();
+}
+
+async function aValider() {
+  const e = etat.entreprise;
   const { data: br } = await sb.from("brouillons")
     .select("id,version,contenu,agent_code,cree_le,messages(expediteur,contenu,categorie,recu_le,canal)")
-    .eq("entreprise_id", etat.entreprise.id).eq("statut", "en_attente").order("cree_le");
+    .eq("entreprise_id", e.id).eq("statut", "en_attente").order("cree_le");
   const liste = br || [];
-  let h = `<h1>${esc(etat.entreprise.nom)} · à valider</h1>${etat.info}`;
+  let h = `<h1>${esc(e.nom)} · à valider</h1>${bandeauPilote()}${etat.info}`;
   etat.info = "";
   if (!liste.length) h += `<div class="vide">Rien à valider pour l'instant.<br>Yek vous préviendra dès qu'un brouillon arrive.</div>`;
   for (const b of liste) {
@@ -122,14 +181,14 @@ async function ecran() {
       <div class="who">${esc(m.expediteur)}</div><div class="when">Reçu le ${quand(m.recu_le)}</div>
       <span class="tag">${esc(CANAL[m.canal] || "")}</span><span class="tag">${esc(CAT[m.categorie] || "Message")}</span><span class="tag">${esc(b.agent_code)}</span>
       <div class="recu">${esc(m.contenu)}</div>
-      <div class="lbl">Réponse préparée par Yek</div><div class="brouillon">${esc(b.contenu)}</div>
+      <div class="lbl">Réponse préparée par l'IA de Yek : relisez avant de valider</div><div class="brouillon">${esc(b.contenu)}</div>
       <p class="note">Rien ne part sans votre validation : si vous validez, Yek envoie exactement ce texte, sur le même canal.</p>
       <div class="actions"><button class="valider" data-ok="1" data-v="${b.version}">Valider</button><button class="refuser" data-ok="0" data-v="${b.version}">Refuser</button></div>
     </div>`;
   }
   h += `<button class="refuser" id="actualiser" style="width:100%">Actualiser</button>`;
   $("app").innerHTML = h;
-  $("actualiser").onclick = ecran;
+  $("actualiser").onclick = () => aller("valider");
   document.querySelectorAll(".card button").forEach((bt) => bt.onclick = () => decider(bt));
 }
 
@@ -138,12 +197,165 @@ async function decider(bt) {
   const accepte = bt.dataset.ok === "1";
   const { error } = await sb.rpc("decider_brouillon", { b: card.dataset.id, version_vue: Number(bt.dataset.v), accepte });
   etat.info = error
-    ? `<div class="msg ko">${/changé/.test(error.message) ? "Ce brouillon a changé entre-temps : relisez-le." : "Action impossible : " + esc(error.message)}</div>`
-    : `<div class="msg ok">${accepte ? "Validé. La réponse part dans les 5 minutes." : "Refusé. Rien ne sera envoyé."}</div>`;
-  ecran();
+    ? msg(false, /changé/.test(error.message) ? "Ce brouillon a changé entre-temps : relisez-le." : "Action impossible : " + esc(error.message))
+    : msg(true, accepte ? "Validé. La réponse part dans les 5 minutes." : "Refusé. Rien ne sera envoyé.");
+  aller("valider");
 }
 
-sb.auth.onAuthStateChange((_ev, session) => { session ? ecran() : connexion(); });
+// ---------- Mon entreprise : boîte mail, WhatsApp, fiche, documents, équipe
+async function monEntreprise() {
+  const e = etat.entreprise;
+  const [{ data: moi }, { data: boite }, { data: wa }, { data: fiche }, { data: docs }] = await Promise.all([
+    sb.from("membres").select("role").eq("entreprise_id", e.id).eq("user_id", (await sb.auth.getUser()).data.user.id).maybeSingle(),
+    sb.from("canaux_mail").select("adresse,imap_hote,smtp_hote,actif,derniere_releve,derniere_erreur").eq("entreprise_id", e.id).maybeSingle(),
+    sb.from("canaux_whatsapp").select("numero_affiche,mode,actif").eq("entreprise_id", e.id),
+    sb.from("fiches_entreprise").select("contenu").eq("entreprise_id", e.id).maybeSingle(),
+    sb.from("documents").select("id,nom,chemin,sensible,depose_le,supprimer_le").eq("entreprise_id", e.id).order("depose_le", { ascending: false }),
+  ]);
+  const dirigeant = moi?.role === "dirigeant";
+  const f = fiche?.contenu || {};
+  const prix = typeof f.prix === "string" ? f.prix : (f.prix ? JSON.stringify(f.prix) : "");
+  const cleHoraires = "horaires_support" in f && !("horaires" in f) ? "horaires_support" : "horaires";
+  let h = `<h1>${esc(e.nom)}</h1>${bandeauPilote()}${etat.info}`; etat.info = "";
+  if (!dirigeant) h += `<p class="note">Vous êtes membre de l'équipe. Les réglages sont réservés au dirigeant.</p>`;
+
+  // Boîte mail
+  h += `<div class="card"><h2 style="margin:0 0 6px;font-size:18px">Boîte mail</h2>`;
+  if (boite?.actif) h += `<div class="ligne"><span>${esc(boite.adresse)}</span><span class="tag">${boite.derniere_erreur ? "Erreur" : "Branchée"}</span></div>
+      <p class="note">${boite.derniere_releve ? "Dernière lecture : " + quand(boite.derniere_releve) : "Première lecture dans les 5 minutes."}${boite.derniere_erreur ? "<br>Problème : " + esc(boite.derniere_erreur) : ""}</p>`;
+  else h += `<p class="note">Aucune boîte branchée. Yek lira les nouveaux mails et préparera les réponses ; rien ne part sans votre validation.</p>`;
+  if (dirigeant) h += `<details ${boite?.actif ? "" : "open"}><summary style="cursor:pointer;font-weight:600;margin:6px 0">${boite?.actif ? "Changer la boîte ou le mot de passe" : "Brancher ma boîte mail"}</summary>
+      <label>Messagerie</label><select id="bFour">${Object.entries(SERVEURS).map(([k, v]) => `<option value="${k}">${v[0]}</option>`).join("")}</select>
+      <label>Adresse mail</label><input id="bAdr" type="email" value="${esc(boite?.adresse || "")}" placeholder="contact@monentreprise.fr">
+      <div id="bServeurs" style="display:none"><label>Serveur IMAP (port 993)</label><input id="bImap" placeholder="imap.exemple.fr"><label>Serveur SMTP (port 465)</label><input id="bSmtp" placeholder="smtp.exemple.fr"></div>
+      <label>Mot de passe de la boîte (ou mot de passe d'application)</label><input id="bMdp" type="password" autocomplete="off" placeholder="Saisi par vous, rangé dans un coffre chiffré">
+      <p class="note">Gmail : créez un « mot de passe d'application » (compte Google, Sécurité, validation en deux étapes). Le mot de passe va directement dans un coffre chiffré : ni l'équipe Yek ni les agents ne peuvent le lire.</p>
+      <div class="actions"><button class="valider" id="bOk">Brancher</button>${boite?.actif ? `<button class="refuser" id="bOff">Débrancher</button>` : ""}</div></details>`;
+  h += `</div>`;
+
+  // WhatsApp
+  const num = (wa || []).find((w) => w.actif);
+  h += `<div class="card"><h2 style="margin:0 0 6px;font-size:18px">WhatsApp</h2>${num
+    ? `<div class="ligne"><span>${esc(num.numero_affiche)}</span><span class="tag">${num.mode === "coexistence" ? "Votre numéro" : "Numéro Yek"}</span></div><p class="note">Les messages reçus sur ce numéro arrivent ici. Vous continuez à répondre depuis votre téléphone si vous le souhaitez.</p>`
+    : `<p class="note">Bientôt : un bouton « Connecter mon WhatsApp » pour brancher votre WhatsApp Business sans le supprimer de votre téléphone (votre historique est gardé). En attendant, l'équipe Yek s'en charge avec vous.</p>`}</div>`;
+
+  // Fiche
+  h += `<div class="card"><h2 style="margin:0 0 6px;font-size:18px">Fiche de l'entreprise</h2><p class="note">Yek s'en sert pour répondre : il n'invente jamais un prix ou un horaire absent de la fiche.</p>
+    <label>Activité</label><input id="fAct" value="${esc(f.activite || "")}" ${dirigeant ? "" : "disabled"}>
+    <label>Horaires</label><input id="fHor" value="${esc(f[cleHoraires] || "")}" ${dirigeant ? "" : "disabled"}>
+    <label>Prix et offres (tels que vous voulez qu'ils soient annoncés)${f.offres_prix_ht_par_mois ? " — en plus de la grille détaillée déjà enregistrée" : ""}</label><textarea id="fPrix" ${dirigeant ? "" : "disabled"}>${esc(prix)}</textarea>
+    <label>Signature des réponses</label><textarea id="fSig" style="min-height:60px" ${dirigeant ? "" : "disabled"}>${esc(f.signature || "")}</textarea>
+    ${dirigeant ? `<button class="valider" id="fOk" style="width:100%">Enregistrer la fiche</button>` : ""}</div>`;
+
+  // Documents
+  h += `<div class="card"><h2 style="margin:0 0 6px;font-size:18px">Documents</h2>`;
+  h += (docs || []).length ? (docs || []).map((d) => `<div class="ligne"><span>${esc(d.nom)}${d.sensible ? ` <span class="tag">Confidentiel</span>` : ""}</span><span style="display:flex;gap:6px"><button class="refuser petit" data-voir="${esc(d.chemin)}">Ouvrir</button>${dirigeant ? `<button class="refuser petit" data-suppr="${d.id}">Supprimer</button>` : ""}</span></div>`).join("")
+    : `<p class="note">Aucun document.</p>`;
+  if (dirigeant) h += `<label>Ajouter un document (PDF ou photo, 10 Mo maximum)</label><input id="dFic" type="file" accept="application/pdf,image/*" style="height:auto;padding:10px">
+    <label class="case"><input id="dSens" type="checkbox"> Pièce confidentielle (pièce d'identité, justificatif personnel) : visible par le dirigeant seulement</label>
+    <button class="valider" id="dOk" style="width:100%">Déposer</button>`;
+  h += `</div>`;
+
+  // Équipe
+  if (dirigeant) h += `<div class="card"><h2 style="margin:0 0 6px;font-size:18px">Équipe</h2><p class="note">Un salarié invité voit ce qui le concerne ; tout ce qui engage l'entreprise reste validé par vous.</p>
+    <input id="iMail" type="email" placeholder="adresse mail du salarié"><button class="refuser" id="iOk" style="width:100%">Inviter et lui envoyer le lien de connexion</button></div>`;
+  $("app").innerHTML = h;
+  if (!dirigeant) return;
+
+  // Événements
+  const majServeurs = () => { const k = $("bFour").value; $("bServeurs").style.display = k === "autre" ? "block" : "none"; };
+  if ($("bFour")) { const actuel = Object.entries(SERVEURS).find(([, v]) => v[1] && v[1] === boite?.imap_hote); if (actuel) $("bFour").value = actuel[0]; else if (boite?.imap_hote) { $("bFour").value = "autre"; $("bImap").value = boite.imap_hote; $("bSmtp").value = boite.smtp_hote; } $("bFour").onchange = majServeurs; majServeurs(); }
+  if ($("bOk")) $("bOk").onclick = async () => {
+    const k = $("bFour").value, adr = $("bAdr").value.trim(), mdp = $("bMdp").value;
+    const imap = k === "autre" ? $("bImap").value.trim().toLowerCase() : SERVEURS[k][1], smtp = k === "autre" ? $("bSmtp").value.trim().toLowerCase() : SERVEURS[k][2];
+    if (!adr || !mdp || !imap || !smtp) { etat.info = msg(false, "Renseignez l'adresse, le mot de passe et les serveurs."); return monEntreprise(); }
+    $("bOk").disabled = true;
+    const { error } = await sb.rpc("brancher_boite", { e: e.id, adresse: adr, identifiant: adr, imap_hote: imap, smtp_hote: smtp, mot_de_passe: mdp });
+    etat.info = error ? msg(false, "Branchement impossible : " + esc(error.message)) : msg(true, "Boîte branchée. Yek la lira dans les 5 minutes ; si le mot de passe est refusé, l'erreur s'affichera ici.");
+    monEntreprise();
+  };
+  if ($("bOff")) $("bOff").onclick = async () => { const { error } = await sb.rpc("debrancher_boite", { e: e.id }); etat.info = error ? msg(false, esc(error.message)) : msg(true, "Boîte débranchée : Yek ne la lit plus."); monEntreprise(); };
+  $("fOk").onclick = async () => {
+    // Les autres rubriques de la fiche (offres détaillées, ton, options…) sont conservées telles quelles.
+    const contenu = { ...f, activite: $("fAct").value.trim(), [cleHoraires]: $("fHor").value.trim(), signature: $("fSig").value.trim() };
+    const p = $("fPrix").value.trim(); if (p) contenu.prix = p; else delete contenu.prix;
+    const { error } = await sb.rpc("maj_fiche", { e: e.id, contenu });
+    etat.info = error ? msg(false, esc(error.message)) : msg(true, "Fiche enregistrée."); monEntreprise();
+  };
+  document.querySelectorAll("[data-voir]").forEach((b) => b.onclick = async () => {
+    const { data, error } = await sb.storage.from("documents").createSignedUrl(b.dataset.voir, 60);
+    if (error) { etat.info = msg(false, "Ouverture impossible : " + esc(error.message)); return monEntreprise(); }
+    window.open(data.signedUrl, "_blank", "noopener");
+  });
+  document.querySelectorAll("[data-suppr]").forEach((b) => b.onclick = async () => {
+    b.disabled = true;
+    const { data: chemin, error } = await sb.rpc("supprimer_document", { d: b.dataset.suppr });
+    if (!error) await sb.storage.from("documents").remove([chemin]);
+    etat.info = error ? msg(false, esc(error.message)) : msg(true, "Document supprimé."); monEntreprise();
+  });
+  $("dOk").onclick = async () => {
+    const fic = $("dFic").files[0];
+    if (!fic) { etat.info = msg(false, "Choisissez un fichier."); return monEntreprise(); }
+    if (fic.size > 10485760) { etat.info = msg(false, "Fichier trop lourd (10 Mo maximum)."); return monEntreprise(); }
+    $("dOk").disabled = true;
+    const { data: chemin, error } = await sb.rpc("declarer_document", { e: e.id, nom: fic.name, sensible: $("dSens").checked });
+    if (error) { etat.info = msg(false, esc(error.message)); return monEntreprise(); }
+    const up = await sb.storage.from("documents").upload(chemin, fic, { contentType: fic.type, upsert: false });
+    if (up.error) { await sb.rpc("supprimer_document", { d: chemin.split("/")[1].slice(0, 36) }); etat.info = msg(false, "Dépôt impossible : " + esc(up.error.message)); }
+    else etat.info = msg(true, "Document déposé.");
+    monEntreprise();
+  };
+  $("iOk").onclick = async () => {
+    const mail = $("iMail").value.trim(); if (!mail) return;
+    $("iOk").disabled = true;
+    const { error } = await sb.rpc("inviter", { e: e.id, email: mail, role: "salarie" });
+    const l = error ? null : await lienConnexion(mail);
+    etat.info = error ? msg(false, esc(error.message)) : msg(!l.error, l.error ? "Invitation enregistrée, mais le mail n'est pas parti : demandez-lui d'utiliser « Recevoir un lien de connexion » avec cette adresse." : "Invitation envoyée à " + esc(mail) + ".");
+    monEntreprise();
+  };
+}
+
+// ---------- Installation (équipe Yek seulement)
+async function installation() {
+  $("haut").innerHTML = `<div class="jauge"><button class="lien" id="mdpLien">Mot de passe</button> · <button class="lien" id="sortir">Se déconnecter</button></div>`;
+  $("sortir").onclick = async () => { await sb.auth.signOut(); connexion(); }; $("mdpLien").onclick = motDePasse;
+  const { data: liste, error } = await sb.rpc("entreprises_pilote");
+  const finDefaut = new Date(Date.now() + 31 * 864e5).toISOString().slice(0, 10);
+  let h = `<h1>Installation des clients du pilote</h1>${etat.info}`; etat.info = "";
+  h += `<div class="card"><h2 style="margin:0 0 6px;font-size:18px">Nouvelle entreprise</h2>
+    <label>Nom de l'entreprise</label><input id="nNom" placeholder="Plomberie Martin">
+    <label>Métier</label><input id="nMet" placeholder="Plombier chauffagiste">
+    <label>Adresse mail du dirigeant</label><input id="nMail" type="email" placeholder="contact@plomberie-martin.fr">
+    <label>Formule de référence</label><select id="nForm"><option value="solo">Solo</option><option value="essentiel" selected>Essentiel</option><option value="equipe">Équipe</option><option value="pme">PME</option></select>
+    <label>Fin du pilote gratuit</label><input id="nFin" type="date" value="${finDefaut}">
+    <label>Crédits offerts pour le pilote</label><input id="nCred" type="number" value="1500" min="0" max="10000">
+    <label class="case"><input id="nAsso" type="checkbox"> Association</label>
+    <button class="valider" id="nOk" style="width:100%">Installer et envoyer l'invitation</button>
+    <p class="note">Le dirigeant reçoit un lien de connexion par mail ; à sa première connexion, il rejoint son entreprise, puis branche lui-même sa boîte mail (son mot de passe ne passe jamais par l'équipe).</p></div>`;
+  h += `<div class="card"><h2 style="margin:0 0 6px;font-size:18px">Entreprises</h2>`;
+  if (error) h += msg(false, esc(error.message));
+  else if (!(liste || []).length) h += `<p class="note">Aucune entreprise pour l'instant.</p>`;
+  else h += `<div style="overflow-x:auto"><table><tr><th>Entreprise</th><th>Fin du pilote</th><th>Comptes</th><th>Mail</th><th>WhatsApp</th><th>Jauge</th><th>Messages 7 j</th></tr>${liste.map((x) =>
+      `<tr><td><b>${esc(x.nom)}</b><br><span class="note">${esc(x.metier || "")}</span></td><td>${x.pilote_jusqu_au ? jour(x.pilote_jusqu_au) : "—"}</td><td>${x.membres}${x.invitations_en_attente ? ` (+${x.invitations_en_attente} invité)` : ""}</td><td>${esc(x.boite || "—")}</td><td>${esc(x.whatsapp || "—")}</td><td>${x.solde}</td><td>${x.messages_7j}</td></tr>`).join("")}</table></div>`;
+  h += `</div>`;
+  $("app").innerHTML = h;
+  $("nOk").onclick = async () => {
+    const nom = $("nNom").value.trim(), mail = $("nMail").value.trim();
+    if (!nom || !mail) { etat.info = msg(false, "Nom et adresse du dirigeant obligatoires."); return installation(); }
+    $("nOk").disabled = true;
+    const { error } = await sb.rpc("installer_entreprise", { nom, metier: $("nMet").value.trim(), email_dirigeant: mail, formule: $("nForm").value,
+      association: $("nAsso").checked, fin_pilote: $("nFin").value || null, credits_pilote: Number($("nCred").value || 0) });
+    if (error) { etat.info = msg(false, "Installation impossible : " + esc(error.message)); return installation(); }
+    const l = await lienConnexion(mail);
+    etat.info = msg(true, `${esc(nom)} installée.` + (l.error ? " Le mail d'invitation n'est pas parti (limite d'envoi ?) : le dirigeant peut utiliser « Recevoir un lien de connexion » avec son adresse." : " Invitation envoyée à " + esc(mail) + "."));
+    installation();
+  };
+}
+
+sb.auth.onAuthStateChange((ev, session) => {
+  if (!session) return connexion();
+  if (ev === "SIGNED_IN" || ev === "INITIAL_SESSION") setTimeout(demarrer, 0); // hors du rappel (recommandation Supabase)
+});
 </script>
 </body>
 </html>
